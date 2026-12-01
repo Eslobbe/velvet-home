@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Velvet Home – proef 1 v3 (Cast + radio)</title>
+<style>
+  :root { --bg:#17110c; --kaart:#241a12; --lijn:#3a2b1d; --tekst:#f1e6d3; --stil:#a8967c; --goud:#d9a441; --goed:#7fc47f; --fout:#e07a5f; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--tekst); font:16px/1.4 system-ui,sans-serif; max-width:560px; margin:0 auto; }
+  h1 { font-size:20px; margin:0 0 4px; color:var(--goud); }
+  .sub { color:var(--stil); font-size:13px; margin-bottom:14px; }
+  .kaart { background:var(--kaart); border:1px solid var(--lijn); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .kaart h2 { font-size:14px; margin:0 0 10px; color:var(--stil); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  input[type=text], select { width:100%; padding:12px; border-radius:8px; border:1px solid var(--lijn); background:#120c08; color:var(--tekst); font-size:15px; margin-bottom:8px; }
+  button { padding:12px 16px; border-radius:8px; border:1px solid var(--goud); background:transparent; color:var(--goud); font-size:15px; margin:0 8px 8px 0; }
+  button.hoofd { background:var(--goud); color:#1b1208; font-weight:600; }
+  button:disabled { opacity:.4; }
+  google-cast-launcher { display:inline-block; width:40px; height:40px; vertical-align:middle; --disconnected-color:#a8967c; --connected-color:#d9a441; }
+  .rij { display:flex; align-items:center; gap:12px; }
+  .status { font-size:15px; }
+  .ok { color:var(--goed); } .nok { color:var(--fout); }
+  input[type=range] { width:100%; }
+  #log { background:#120c08; border:1px solid var(--lijn); border-radius:8px; padding:10px; font:12px/1.5 ui-monospace,monospace; max-height:260px; overflow:auto; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Velvet Home – proef 1 (v3)</h1>
+<div class="sub">Wegwerp-test: Cast ontdekken, radio starten, pauze en volume. Raakt Muziekkompas niet aan.</div>
+
+<div class="kaart">
+  <h2>1. Kies een bestemming</h2>
+  <div class="rij"><google-cast-launcher></google-cast-launcher>
+    <div class="status" id="verbinding">Nog niet verbonden</div></div>
+  <div class="sub" style="margin-top:8px">Tik op het Cast-icoon. Noteer welke namen in de lijst staan (MR1's, Loewe Duo, Nest Audio, Home Mini).</div>
+</div>
+
+<div class="kaart">
+  <h2>2. Radiostream</h2>
+  <select id="preset">
+    <option value="https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3">Radio 538 (adres nog te controleren)</option>
+    <option value="">Eigen adres (hieronder invullen)</option>
+  </select>
+  <input type="text" id="url" placeholder="https://…  (MP3 of AAC-stream, liefst https)">
+  <button class="hoofd" id="start" disabled>▶ Start radio</button>
+  <div class="status" id="afspeel">–</div>
+</div>
+
+<div class="kaart">
+  <h2>3. Bediening</h2>
+  <button id="pauze" disabled>⏯ Pauze / verder</button>
+  <button id="stop" disabled>⏹ Stop</button>
+  <div style="margin-top:6px">Volume: <span id="volTekst">–</span></div>
+  <input type="range" id="vol" min="0" max="100" value="30" disabled>
+</div>
+
+<div class="kaart">
+  <h2>4. Testnotitie</h2>
+  <input type="text" id="firmware" placeholder="Firmware MR1 (bijv. CAP 508.7.1.005 / MCU 2.045)">
+  <input type="text" id="notitie" placeholder="Wat hoorde je? (synchroon? vertraging? echo?)">
+  <button id="kopieer">Kopieer testlog</button>
+  <div id="log"></div>
+</div>
+
+<script>
+var logEl = document.getElementById('log');
+function log(t) {
+  var d = new Date(), s = d.toTimeString().slice(0, 8);
+  logEl.textContent += s + '  ' + t + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function el(id) { return document.getElementById(id); }
+
+window.addEventListener('error', function (e) { log('FOUT: ' + e.message + ' (regel ' + e.lineno + ')'); });
+window.addEventListener('unhandledrejection', function (e) { log('FOUT (belofte): ' + (e.reason && e.reason.message || e.reason)); });
+log('Pagina geladen. Adres: ' + location.href);
+log('Beveiligde verbinding (https): ' + (location.protocol === 'https:' ? 'ja' : 'NEE'));
+try { log('Pagina in een frame: ' + (window.top !== window.self ? 'ja (kan Cast blokkeren)' : 'nee')); } catch (e) { log('Pagina in een frame: ja (afgeschermd)'); }
+log('Browser: ' + navigator.userAgent);
+
+var ctx = null, speler = null, bediening = null;
+
+function zet(knoppenAan) {
+  ['start', 'pauze', 'stop', 'vol'].forEach(function (id) { el(id).disabled = !knoppenAan; });
+}
+
+function stap(naam, f) {
+  try { f(); log('OK: ' + naam); return true; }
+  catch (e) { log('MISLUKT bij ' + naam + ': ' + (e && e.message ? e.message : e)); return false; }
+}
+
+function apiKlaar(ok, fout) {
+  log('Cast-callback: beschikbaar=' + ok + (fout ? ', fout=' + fout : ''));
+  if (!ok) { el('verbinding').textContent = 'Cast niet beschikbaar in deze browser'; el('verbinding').className = 'status nok'; return; }
+  log('Cast-bibliotheek geladen. cast.framework: ' + (typeof cast !== 'undefined' && cast.framework ? 'ja' : 'nee') +
+      ', chrome.cast: ' + (typeof chrome !== 'undefined' && chrome.cast ? 'ja' : 'nee'));
+  if (!stap('CastContext ophalen', function () { ctx = cast.framework.CastContext.getInstance(); })) return;
+  if (!stap('opties instellen', function () {
+    ctx.setOptions({
+      receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+      autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED
+    });
+  })) return;
+  stap('beginstatus lezen', function () { log('Beginstatus Cast: ' + ctx.getCastState()); });
+  [3000, 8000, 15000].forEach(function (ms) {
+    setTimeout(function () { stap('status na ' + (ms / 1000) + ' s', function () { log('Cast-status: ' + ctx.getCastState()); }); }, ms);
+  });
+  stap('speler maken', function () {
+    speler = new cast.framework.RemotePlayer();
+    bediening = new cast.framework.RemotePlayerController(speler);
+  });
+  stap('luisteraars koppelen', function () {
+    ctx.addEventListener(cast.framework.CastContextEventType.CAST_STATE_CHANGED, function (e) { log('Cast-status: ' + e.castState); });
+    ctx.addEventListener(cast.framework.CastContextEventType.SESSION_STATE_CHANGED, function (e) {
+      log('Sessie: ' + e.sessionState);
+      var s = ctx.getCurrentSession();
+      if (s) {
+        var dev = s.getCastDevice();
+        el('verbinding').textContent = 'Verbonden met: ' + dev.friendlyName;
+        el('verbinding').className = 'status ok';
+        log('Apparaat: ' + dev.friendlyName + ' | model: ' + (dev.modelName || '?') + ' | id: ' + dev.deviceId);
+        zet(true);
+      } else {
+        el('verbinding').textContent = 'Niet verbonden';
+        el('verbinding').className = 'status';
+        el('afspeel').textContent = '-';
+        zet(false);
+      }
+    });
+    var T = cast.framework.RemotePlayerEventType;
+    bediening.addEventListener(T.PLAYER_STATE_CHANGED, function () {
+      el('afspeel').textContent = 'Speler: ' + speler.playerState;
+      log('Spelerstatus: ' + speler.playerState);
+    });
+    bediening.addEventListener(T.VOLUME_LEVEL_CHANGED, function () {
+      el('volTekst').textContent = Math.round(speler.volumeLevel * 100) + '%';
+    });
+    bediening.addEventListener(T.IS_MUTED_CHANGED, function () { log('Gedempt: ' + speler.isMuted); });
+  });
+}
+
+window['__onGCastApiAvailable'] = function (ok, fout) { apiKlaar(ok, fout); };
+var sc = document.createElement('script');
+sc.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
+sc.onerror = function () { log('Kon cast_sender.js niet laden (geblokkeerd of offline).'); };
+document.head.appendChild(sc);
+
+el('preset').onchange = function () { el('url').value = el('preset').value; };
+el('url').value = el('preset').value;
+
+el('start').onclick = function () {
+  var url = el('url').value.trim();
+  if (!url) { log('Geen adres ingevuld.'); return; }
+  var s = ctx && ctx.getCurrentSession();
+  if (!s) { log('Eerst een bestemming kiezen.'); return; }
+  var info = new chrome.cast.media.MediaInfo(url, 'audio/mpeg');
+  info.streamType = chrome.cast.media.StreamType.LIVE;
+  info.metadata = new chrome.cast.media.GenericMediaMetadata();
+  info.metadata.title = 'Velvet Home proef';
+  var req = new chrome.cast.media.LoadRequest(info);
+  req.autoplay = true;
+  log('Start: ' + url);
+  s.loadMedia(req).then(
+    function () { log('loadMedia gelukt.'); },
+    function (code) { log('loadMedia MISLUKT: ' + code); }
+  );
+};
+el('pauze').onclick = function () { if (bediening) { bediening.playOrPause(); log('Pauze/verder gedrukt.'); } };
+el('stop').onclick = function () { if (bediening) { bediening.stop(); log('Stop gedrukt.'); } };
+el('vol').oninput = function () {
+  if (!speler) return;
+  speler.volumeLevel = el('vol').value / 100;
+  bediening.setVolumeLevel();
+  el('volTekst').textContent = el('vol').value + '%';
+};
+el('vol').onchange = function () { log('Volume gezet op ' + el('vol').value + '%'); };
+
+el('kopieer').onclick = function () {
+  var t = 'Firmware: ' + el('firmware').value + '\nNotitie: ' + el('notitie').value + '\n\n' + logEl.textContent;
+  try {
+    navigator.clipboard.writeText(t).then(function () { log('Testlog gekopieerd.'); }, function () { log('Kopieren niet toegestaan; selecteer de tekst handmatig.'); });
+  } catch (e) { log('Kopieren niet beschikbaar.'); }
+};
+</script>
+</body>
+</html>
